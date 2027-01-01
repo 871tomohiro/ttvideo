@@ -19,9 +19,19 @@
 
   <main>
     <section id="stage">
-      <div id="player">
-        <video id="video" playsinline muted controls crossorigin="anonymous"></video>
-        <canvas id="overlay"></canvas>
+      <div id="views" class="layout-both">
+        <figure class="pane" id="original-pane">
+          <figcaption>元の動画</figcaption>
+          <div id="player">
+            <video id="video" playsinline muted controls crossorigin="anonymous"></video>
+            <canvas id="overlay"></canvas>
+            <div id="cover" hidden><span>?</span><small>誰がプレーしているでしょう</small></div>
+          </div>
+        </figure>
+        <figure class="pane" id="mannequin-pane">
+          <figcaption>マネキン</figcaption>
+          <div id="mannequin-box"><canvas id="mannequin"></canvas></div>
+        </figure>
       </div>
       <div id="transport">
         <button data-step="-1" title="1フレーム戻る (,)">◀ 1F</button>
@@ -42,15 +52,21 @@
 
     <aside>
       <h2>表示</h2>
-      <label>表示モード
-        <select id="display-mode">
-          <option value="video">元の動画</option>
-          <option value="mannequin-solid">マネキン（背景なし）</option>
-          <option value="mannequin-blur">マネキン（背景ぼかし）</option>
+      <label>レイアウト
+        <select id="layout">
+          <option value="both" selected>並べて表示</option>
+          <option value="original">元の動画のみ</option>
+          <option value="mannequin">マネキンのみ</option>
+        </select>
+      </label>
+      <label>マネキンの背景
+        <select id="bg-mode">
+          <option value="solid" selected>単色</option>
+          <option value="blur">元映像をぼかす</option>
         </select>
       </label>
       <label id="bg-row">背景色 <input type="color" id="bg-color" value="#2b3040"></label>
-      <label><input type="checkbox" id="quiz"> クイズモード（タイトルを隠す）</label>
+      <label><input type="checkbox" id="quiz"> クイズモード（元の動画とタイトルを隠す）</label>
       <button id="reveal" type="button" hidden>押している間だけ正解を表示</button>
 
       <h2>設定</h2>

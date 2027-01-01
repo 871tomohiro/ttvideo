@@ -28,6 +28,8 @@ const $ = (id) => document.getElementById(id);
 const video = $("video");
 const canvas = $("overlay");
 const ctx = canvas.getContext("2d");
+const mCanvas = $("mannequin");
+const mctx = mCanvas.getContext("2d");
 const statusEl = $("status");
 
 let vision = null;
@@ -119,40 +121,68 @@ const MANNEQUIN_COLORS = ["#eef0f4", "#3f7be0", "#e3a33a", "#8e62d9"];
 const OUTLINE = "#1a1f2b";
 let revealing = false;
 
-const isMannequinMode = () => $("display-mode").value !== "video" && !revealing;
+// マネキン用キャンバスを元動画と同じ縦横比でペイン幅に合わせる
+function fitMannequin() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw) return null;
+  let w = $("mannequin-box").clientWidth;
+  let h = (w * vh) / vw;
+  const maxH = window.innerHeight * 0.7;
+  if (h > maxH) { h = maxH; w = (h * vw) / vh; }
+  const dpr = window.devicePixelRatio || 1;
+  mCanvas.style.width = `${w}px`;
+  mCanvas.style.height = `${h}px`;
+  mCanvas.style.aspectRatio = "auto";
+  if (mCanvas.width !== Math.round(w * dpr)) mCanvas.width = Math.round(w * dpr);
+  if (mCanvas.height !== Math.round(h * dpr)) mCanvas.height = Math.round(h * dpr);
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { w, h };
+}
+
+function drawMannequinView(result) {
+  if ($("layout").value === "original") return;
+  const size = fitMannequin();
+  if (!size) return;
+  const { w, h } = size;
+  mctx.clearRect(0, 0, w, h);
+  drawBackground(w, h);
+  result.landmarks.forEach((lm, i) =>
+    drawMannequin(lm, MANNEQUIN_COLORS[i % MANNEQUIN_COLORS.length], w, h)
+  );
+}
 
 function drawBackground(w, h) {
-  if ($("display-mode").value === "mannequin-blur") {
-    ctx.filter = "blur(28px)";
-    ctx.drawImage(video, -40, -40, w + 80, h + 80);
-    ctx.filter = "none";
-    ctx.fillStyle = "rgba(0,0,0,.35)";
-    ctx.fillRect(0, 0, w, h);
+  if ($("bg-mode").value === "blur") {
+    mctx.filter = "blur(28px)";
+    mctx.drawImage(video, -40, -40, w + 80, h + 80);
+    mctx.filter = "none";
+    mctx.fillStyle = "rgba(0,0,0,.35)";
+    mctx.fillRect(0, 0, w, h);
   } else {
-    ctx.fillStyle = $("bg-color").value;
-    ctx.fillRect(0, 0, w, h);
+    mctx.fillStyle = $("bg-color").value;
+    mctx.fillRect(0, 0, w, h);
   }
 }
 
 function drawLimb(a, b, wd, color) {
-  ctx.lineCap = "round";
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = wd + 3;
-  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = wd;
-  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  mctx.lineCap = "round";
+  mctx.strokeStyle = OUTLINE;
+  mctx.lineWidth = wd + 3;
+  mctx.beginPath(); mctx.moveTo(a.x, a.y); mctx.lineTo(b.x, b.y); mctx.stroke();
+  mctx.strokeStyle = color;
+  mctx.lineWidth = wd;
+  mctx.beginPath(); mctx.moveTo(a.x, a.y); mctx.lineTo(b.x, b.y); mctx.stroke();
   // 左上からの光を想定したハイライトで立体感を出す
   const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
   let nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
   if (ny + nx > 0) { nx = -nx; ny = -ny; }
   const off = wd * 0.22;
-  ctx.strokeStyle = "rgba(255,255,255,.28)";
-  ctx.lineWidth = wd * 0.3;
-  ctx.beginPath();
-  ctx.moveTo(a.x + nx * off, a.y + ny * off);
-  ctx.lineTo(b.x + nx * off, b.y + ny * off);
-  ctx.stroke();
+  mctx.strokeStyle = "rgba(255,255,255,.28)";
+  mctx.lineWidth = wd * 0.3;
+  mctx.beginPath();
+  mctx.moveTo(a.x + nx * off, a.y + ny * off);
+  mctx.lineTo(b.x + nx * off, b.y + ny * off);
+  mctx.stroke();
 }
 
 function drawMannequin(lm, color, w, h) {
@@ -183,25 +213,25 @@ function drawMannequin(lm, color, w, h) {
     if (part.kind === "limb") {
       drawLimb(part.a, part.b, part.wd, color);
     } else if (part.kind === "torso") {
-      ctx.lineJoin = "round";
+      mctx.lineJoin = "round";
       const path = () => {
-        ctx.beginPath();
-        ctx.moveTo(ls.x, ls.y); ctx.lineTo(rs.x, rs.y);
-        ctx.lineTo(rh.x, rh.y); ctx.lineTo(lh.x, lh.y);
-        ctx.closePath();
+        mctx.beginPath();
+        mctx.moveTo(ls.x, ls.y); mctx.lineTo(rs.x, rs.y);
+        mctx.lineTo(rh.x, rh.y); mctx.lineTo(lh.x, lh.y);
+        mctx.closePath();
       };
-      ctx.strokeStyle = OUTLINE; ctx.lineWidth = 0.36 * T + 3; path(); ctx.stroke();
-      ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 0.36 * T; path();
-      ctx.stroke(); ctx.fill();
+      mctx.strokeStyle = OUTLINE; mctx.lineWidth = 0.36 * T + 3; path(); mctx.stroke();
+      mctx.strokeStyle = color; mctx.fillStyle = color; mctx.lineWidth = 0.36 * T; path();
+      mctx.stroke(); mctx.fill();
     } else {
       const ang = Math.atan2(head.y - ms.y, head.x - ms.x) + Math.PI / 2;
-      ctx.beginPath();
-      ctx.ellipse(head.x, head.y, 0.2 * T, 0.26 * T, ang, 0, Math.PI * 2);
-      ctx.fillStyle = color; ctx.fill();
-      ctx.strokeStyle = OUTLINE; ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.beginPath();
-      ctx.ellipse(head.x - 0.06 * T, head.y - 0.08 * T, 0.07 * T, 0.09 * T, ang, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fill();
+      mctx.beginPath();
+      mctx.ellipse(head.x, head.y, 0.2 * T, 0.26 * T, ang, 0, Math.PI * 2);
+      mctx.fillStyle = color; mctx.fill();
+      mctx.strokeStyle = OUTLINE; mctx.lineWidth = 1.5; mctx.stroke();
+      mctx.beginPath();
+      mctx.ellipse(head.x - 0.06 * T, head.y - 0.08 * T, 0.07 * T, 0.09 * T, ang, 0, Math.PI * 2);
+      mctx.fillStyle = "rgba(255,255,255,.25)"; mctx.fill();
     }
   }
 }
@@ -215,12 +245,7 @@ function draw(result) {
   const showAng = $("show-angles").checked;
   const showTrail = $("show-trail").checked;
 
-  if (isMannequinMode()) {
-    drawBackground(w, h);
-    result.landmarks.forEach((lm, i) =>
-      drawMannequin(lm, MANNEQUIN_COLORS[i % MANNEQUIN_COLORS.length], w, h)
-    );
-  }
+  drawMannequinView(result);
 
   result.landmarks.forEach((lm, i) => {
     const color = COLORS[i % COLORS.length];
@@ -322,7 +347,7 @@ function loop() {
 
 video.addEventListener("loadeddata", () => {
   trails = [];
-  // モデル準備前でもマネキン表示中は元動画を見せない
+  // モデル準備前でもマネキン側の背景を先に描いておく
   if (!landmarker) draw({ landmarks: [] });
   detectAndDraw();
 });
@@ -332,7 +357,7 @@ video.addEventListener("seeked", () => {
 video.addEventListener("timeupdate", updateTime);
 video.addEventListener("play", () => ($("play").textContent = "停止"));
 video.addEventListener("pause", () => ($("play").textContent = "再生"));
-window.addEventListener("resize", () => lastResult && draw(lastResult));
+window.addEventListener("resize", () => redraw());
 video.requestVideoFrameCallback(loop);
 
 // ---------- 操作 ----------
@@ -356,23 +381,17 @@ $("seek").addEventListener("input", (e) => {
   if (video.duration) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
 });
 
-// ---------- 表示モードとクイズ ----------
-function applyDisplayMode() {
-  const mannequin = $("display-mode").value !== "video";
-  // マネキン表示中は元動画の上を覆うため、標準コントロールは使えない
-  video.controls = !mannequin;
-  $("bg-row").hidden = $("display-mode").value !== "mannequin-solid";
-  if (lastResult) draw(lastResult);
+// ---------- レイアウトとクイズ ----------
+const redraw = () => lastResult ? draw(lastResult) : draw({ landmarks: [] });
+
+function applyLayout() {
+  $("views").className = `layout-${$("layout").value}`;
+  $("bg-row").hidden = $("bg-mode").value !== "solid";
+  redraw();
 }
-$("display-mode").addEventListener("change", () => {
-  if ($("display-mode").value !== "video") {
-    $("show-skeleton").checked = false;
-    $("show-angles").checked = false;
-    $("show-trail").checked = false;
-  }
-  applyDisplayMode();
-});
-$("bg-color").addEventListener("input", () => lastResult && draw(lastResult));
+$("layout").addEventListener("change", applyLayout);
+$("bg-mode").addEventListener("change", applyLayout);
+$("bg-color").addEventListener("input", redraw);
 
 let loadedLabel = "";
 function showLoaded() {
@@ -380,21 +399,26 @@ function showLoaded() {
   const hide = $("quiz").checked && !revealing;
   setStatus(hide ? "読み込み完了（タイトルは非表示）" : `読み込み完了: ${loadedLabel}`);
 }
-$("quiz").addEventListener("change", () => {
+function applyQuiz() {
   const on = $("quiz").checked;
+  const hidden = on && !revealing;
+  $("cover").hidden = !hidden;
+  // 隠している間は元動画の標準コントロール（タイトル等の手がかり）も使わせない
+  video.controls = !hidden;
   $("url").type = on ? "password" : "url";
   $("reveal").hidden = !on;
-  if (on && $("display-mode").value === "video") {
-    $("display-mode").value = "mannequin-solid";
-    $("display-mode").dispatchEvent(new Event("change"));
-  }
   showLoaded();
+}
+$("quiz").addEventListener("change", () => {
+  if ($("quiz").checked && $("layout").value === "original") {
+    $("layout").value = "both";
+    applyLayout();
+  }
+  applyQuiz();
 });
 const setReveal = (on) => {
   revealing = on;
-  $("player").classList.toggle("revealing", on);
-  showLoaded();
-  if (lastResult) draw(lastResult);
+  applyQuiz();
 };
 $("reveal").addEventListener("pointerdown", () => setReveal(true));
 ["pointerup", "pointerleave", "pointercancel"].forEach((ev) =>
@@ -448,5 +472,6 @@ $("file").addEventListener("change", (e) => {
   showLoaded();
 });
 
-applyDisplayMode();
+applyLayout();
+applyQuiz();
 createLandmarker().catch((err) => setStatus(`モデル読み込み失敗: ${err.message}`));

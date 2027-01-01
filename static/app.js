@@ -275,9 +275,10 @@ const OUTLINE = "#1a1f2b";
 // マネキン用キャンバスを元動画と同じ縦横比でペイン幅に合わせる
 function fitMannequin() {
   const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
-  let w = $("mannequin-box").clientWidth;
+  // 上下表示では箱が中身の幅に縮むため、外側のペインの幅を基準にする
+  let w = $("mannequin-pane").clientWidth;
   let h = (w * vh) / vw;
-  const maxH = window.innerHeight * 0.7;
+  const maxH = window.innerHeight * ($("layout").value === "vertical" ? 0.38 : 0.7);
   if (h > maxH) { h = maxH; w = (h * vw) / vh; }
   const dpr = window.devicePixelRatio || 1;
   mCanvas.style.width = `${w}px`;
@@ -583,7 +584,7 @@ function applyQuiz() {
 }
 $("quiz").addEventListener("change", () => {
   if ($("quiz").checked && $("layout").value === "original") {
-    $("layout").value = "both";
+    $("layout").value = "vertical";
     applyLayout();
   }
   applyQuiz();

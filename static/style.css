@@ -35,10 +35,14 @@ aside select { margin-left: auto; }
 #seek { flex: 1 1 160px; min-width: 120px; }
 #reveal { width: 100%; margin: 6px 0; background: var(--accent); color: #fff; border-color: var(--accent); touch-action: none; user-select: none; }
 #bg-row[hidden] { display: none; }
-#views { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-#views.layout-original, #views.layout-mannequin { grid-template-columns: minmax(0, 1fr); }
+#views { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+#views.layout-side { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* 上下に並べるときは 2 画面が 1 画面に収まるよう高さを抑える */
+#views.layout-vertical #video { width: auto; max-width: 100%; max-height: 38vh; }
+#views.layout-vertical #player, #views.layout-vertical #mannequin-box { width: fit-content; max-width: 100%; margin: 0 auto; }
+#views.layout-vertical figcaption { text-align: center; }
 #views.layout-original #mannequin-pane, #views.layout-mannequin #original-pane { display: none; }
-@media (max-width: 1100px) { #views { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1100px) { #views.layout-side { grid-template-columns: minmax(0, 1fr); } }
 .pane { margin: 0; }
 .pane figcaption { font-size: 13px; color: var(--muted); margin: 0 0 4px; }
 #mannequin-box { background: #000; border-radius: 8px; overflow: hidden; }

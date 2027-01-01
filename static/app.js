@@ -353,17 +353,17 @@ function drawMannequin(k, color, w, h) {
     const [sh, el, wr, hp, kn, an] = s.map(P);
     const parts = [];
     if (el.c > 0.2) {
-      parts.push([sh, el, 0.24]);
+      parts.push([sh, el, 0.17]);
       if (wr.c > 0.2) {
-        parts.push([el, wr, 0.19]);
-        parts.push([wr, ext(el, wr, 0.3), 0.16]); // 手
+        parts.push([el, wr, 0.13]);
+        parts.push([wr, ext(el, wr, 0.3), 0.12]); // 手
       }
     }
     if (kn.c > 0.2) {
-      parts.push([hp, kn, 0.34]);
+      parts.push([hp, kn, 0.24]);
       if (an.c > 0.2) {
-        parts.push([kn, an, 0.26]);
-        parts.push([an, { x: an.x + facing * 0.2 * T, y: an.y + 0.03 * T }, 0.15]); // 足先
+        parts.push([kn, an, 0.18]);
+        parts.push([an, { x: an.x + facing * 0.2 * T, y: an.y + 0.03 * T }, 0.11]); // 足先
       }
     }
     const conf = s.reduce((sum, i) => sum + k[i].c, 0) / s.length;
@@ -382,15 +382,15 @@ function drawMannequin(k, color, w, h) {
     mctx.lineTo(rh.x, rh.y); mctx.lineTo(lh.x, lh.y);
     mctx.closePath();
   };
-  mctx.strokeStyle = OUTLINE; mctx.lineWidth = 0.36 * T + 3; path(); mctx.stroke();
-  mctx.strokeStyle = color; mctx.fillStyle = color; mctx.lineWidth = 0.36 * T; path();
+  mctx.strokeStyle = OUTLINE; mctx.lineWidth = 0.22 * T + 3; path(); mctx.stroke();
+  mctx.strokeStyle = color; mctx.fillStyle = color; mctx.lineWidth = 0.22 * T; path();
   mctx.stroke(); mctx.fill();
-  drawLimb(ms, head, 0.18 * T, color); // 首
+  drawLimb(ms, head, 0.13 * T, color); // 首
   limbs(sides[1]);
   // 頭（顔は描かない）
   const ang = Math.atan2(head.y - ms.y, head.x - ms.x) + Math.PI / 2;
   mctx.beginPath();
-  mctx.ellipse(head.x, head.y, 0.2 * T, 0.26 * T, ang, 0, Math.PI * 2);
+  mctx.ellipse(head.x, head.y, 0.18 * T, 0.24 * T, ang, 0, Math.PI * 2);
   mctx.fillStyle = color; mctx.fill();
   mctx.strokeStyle = OUTLINE; mctx.lineWidth = 1.5; mctx.stroke();
   mctx.beginPath();

@@ -21,6 +21,15 @@ ALLOWED_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", 
 app = FastAPI(title="TT Video Analyzer")
 
 
+@app.middleware("http")
+async def no_cache_static(request, call_next):
+    # 更新した HTML/JS/CSS がブラウザの古いキャッシュと混ざらないよう、毎回サーバーに確認させる
+    response = await call_next(request)
+    if not request.url.path.startswith("/videos/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 class DownloadRequest(BaseModel):
     url: str
 

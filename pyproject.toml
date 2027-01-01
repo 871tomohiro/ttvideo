@@ -1,0 +1,10 @@
+[project]
+name = "ttvideo"
+version = "0.1.0"
+description = "YouTube table tennis video pose analyzer"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "yt-dlp>=2026.3.17",
+]

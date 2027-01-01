@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>卓球フォーム解析</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>卓球フォーム解析</h1>
+    <form id="url-form">
+      <input id="url" type="url" placeholder="YouTube の URL を貼り付け" required>
+      <button type="submit" id="dl-btn">読み込み</button>
+    </form>
+    <label class="file-btn">ローカル動画<input id="file" type="file" accept="video/*" hidden></label>
+    <span id="status">モデル準備中…</span>
+  </header>
+
+  <main>
+    <section id="stage">
+      <div id="player">
+        <video id="video" playsinline muted controls crossorigin="anonymous"></video>
+        <canvas id="overlay"></canvas>
+      </div>
+      <div id="transport">
+        <button data-step="-1" title="1フレーム戻る (,)">◀ 1F</button>
+        <button id="play" title="再生/停止 (Space)">再生</button>
+        <button data-step="1" title="1フレーム進む (.)">1F ▶</button>
+        <label>速度
+          <select id="rate">
+            <option value="0.1">0.1x</option>
+            <option value="0.25">0.25x</option>
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x</option>
+          </select>
+        </label>
+        <span id="time">0.00s</span>
+      </div>
+    </section>
+
+    <aside>
+      <h2>設定</h2>
+      <label>モデル
+        <select id="model">
+          <option value="lite">lite（速い）</option>
+          <option value="full" selected>full（標準）</option>
+          <option value="heavy">heavy（高精度）</option>
+        </select>
+      </label>
+      <label>検出人数
+        <select id="num-poses">
+          <option>1</option><option selected>2</option><option>3</option><option>4</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="show-skeleton" checked> 骨格を表示</label>
+      <label><input type="checkbox" id="show-angles" checked> 関節角度を表示</label>
+      <label><input type="checkbox" id="show-trail" checked> 手首の軌跡を表示</label>
+      <label>軌跡の長さ <input type="range" id="trail-len" min="5" max="90" value="30"></label>
+
+      <h2>関節角度</h2>
+      <div id="angles"><p class="muted">動画を読み込むと表示されます</p></div>
+      <p class="muted" id="perf"></p>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

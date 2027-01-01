@@ -75,7 +75,12 @@ function detectAndDraw() {
   updateTrails(lastResult);
   draw(lastResult);
   renderAngles(lastResult);
+  updateTime();
+}
+
+function updateTime() {
   $("time").textContent = `${video.currentTime.toFixed(2)}s`;
+  if (video.duration) $("seek").value = Math.round((video.currentTime / video.duration) * 1000);
 }
 
 function fitCanvas() {
@@ -109,6 +114,98 @@ function updateTrails(result) {
   });
 }
 
+// ---------- マネキン描画 ----------
+const MANNEQUIN_COLORS = ["#eef0f4", "#3f7be0", "#e3a33a", "#8e62d9"];
+const OUTLINE = "#1a1f2b";
+let revealing = false;
+
+const isMannequinMode = () => $("display-mode").value !== "video" && !revealing;
+
+function drawBackground(w, h) {
+  if ($("display-mode").value === "mannequin-blur") {
+    ctx.filter = "blur(28px)";
+    ctx.drawImage(video, -40, -40, w + 80, h + 80);
+    ctx.filter = "none";
+    ctx.fillStyle = "rgba(0,0,0,.35)";
+    ctx.fillRect(0, 0, w, h);
+  } else {
+    ctx.fillStyle = $("bg-color").value;
+    ctx.fillRect(0, 0, w, h);
+  }
+}
+
+function drawLimb(a, b, wd, color) {
+  ctx.lineCap = "round";
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = wd + 3;
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = wd;
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  // 左上からの光を想定したハイライトで立体感を出す
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  let nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
+  if (ny + nx > 0) { nx = -nx; ny = -ny; }
+  const off = wd * 0.22;
+  ctx.strokeStyle = "rgba(255,255,255,.28)";
+  ctx.lineWidth = wd * 0.3;
+  ctx.beginPath();
+  ctx.moveTo(a.x + nx * off, a.y + ny * off);
+  ctx.lineTo(b.x + nx * off, b.y + ny * off);
+  ctx.stroke();
+}
+
+function drawMannequin(lm, color, w, h) {
+  const P = (i) => ({ x: lm[i].x * w, y: lm[i].y * h, z: lm[i].z });
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 });
+  const ls = P(11), rs = P(12), lh = P(23), rh = P(24);
+  const ms = mid(ls, rs), mh = mid(lh, rh);
+  const T = Math.hypot(ms.x - mh.x, ms.y - mh.y) || 1; // 胴の長さを体格の基準にする
+  const vis = (i) => (lm[i].visibility ?? 1) > 0.1;
+  const earsOk = vis(7) && vis(8);
+  const head = earsOk ? mid(P(7), P(8)) : P(0);
+
+  const parts = [];
+  const limb = (a, b, k) => parts.push({ kind: "limb", a, b, wd: k * T, z: (a.z + b.z) / 2 });
+  limb(P(11), P(13), 0.24); limb(P(13), P(15), 0.19);
+  limb(P(12), P(14), 0.24); limb(P(14), P(16), 0.19);
+  limb(P(15), mid(P(17), P(19)), 0.15); limb(P(16), mid(P(18), P(20)), 0.15);
+  limb(P(23), P(25), 0.34); limb(P(25), P(27), 0.26);
+  limb(P(24), P(26), 0.34); limb(P(26), P(28), 0.26);
+  limb(P(29), P(31), 0.16); limb(P(30), P(32), 0.16);
+  limb(ms, head, 0.18);
+  parts.push({ kind: "torso", z: (ls.z + rs.z + lh.z + rh.z) / 4 });
+  parts.push({ kind: "head", z: head.z });
+
+  // z が大きい（カメラから遠い）順に描いて前後関係を表現する
+  parts.sort((p, q) => q.z - p.z);
+  for (const part of parts) {
+    if (part.kind === "limb") {
+      drawLimb(part.a, part.b, part.wd, color);
+    } else if (part.kind === "torso") {
+      ctx.lineJoin = "round";
+      const path = () => {
+        ctx.beginPath();
+        ctx.moveTo(ls.x, ls.y); ctx.lineTo(rs.x, rs.y);
+        ctx.lineTo(rh.x, rh.y); ctx.lineTo(lh.x, lh.y);
+        ctx.closePath();
+      };
+      ctx.strokeStyle = OUTLINE; ctx.lineWidth = 0.36 * T + 3; path(); ctx.stroke();
+      ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 0.36 * T; path();
+      ctx.stroke(); ctx.fill();
+    } else {
+      const ang = Math.atan2(head.y - ms.y, head.x - ms.x) + Math.PI / 2;
+      ctx.beginPath();
+      ctx.ellipse(head.x, head.y, 0.2 * T, 0.26 * T, ang, 0, Math.PI * 2);
+      ctx.fillStyle = color; ctx.fill();
+      ctx.strokeStyle = OUTLINE; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(head.x - 0.06 * T, head.y - 0.08 * T, 0.07 * T, 0.09 * T, ang, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255,255,255,.25)"; ctx.fill();
+    }
+  }
+}
+
 function draw(result) {
   const size = fitCanvas();
   if (!size) return;
@@ -117,6 +214,13 @@ function draw(result) {
   const showSkel = $("show-skeleton").checked;
   const showAng = $("show-angles").checked;
   const showTrail = $("show-trail").checked;
+
+  if (isMannequinMode()) {
+    drawBackground(w, h);
+    result.landmarks.forEach((lm, i) =>
+      drawMannequin(lm, MANNEQUIN_COLORS[i % MANNEQUIN_COLORS.length], w, h)
+    );
+  }
 
   result.landmarks.forEach((lm, i) => {
     const color = COLORS[i % COLORS.length];
@@ -218,11 +322,14 @@ function loop() {
 
 video.addEventListener("loadeddata", () => {
   trails = [];
+  // モデル準備前でもマネキン表示中は元動画を見せない
+  if (!landmarker) draw({ landmarks: [] });
   detectAndDraw();
 });
 video.addEventListener("seeked", () => {
   if (video.paused) detectAndDraw();
 });
+video.addEventListener("timeupdate", updateTime);
 video.addEventListener("play", () => ($("play").textContent = "停止"));
 video.addEventListener("pause", () => ($("play").textContent = "再生"));
 window.addEventListener("resize", () => lastResult && draw(lastResult));
@@ -245,6 +352,55 @@ $("num-poses").addEventListener("change", createLandmarker);
 ["show-skeleton", "show-angles", "show-trail"].forEach((id) =>
   $(id).addEventListener("change", () => lastResult && draw(lastResult))
 );
+$("seek").addEventListener("input", (e) => {
+  if (video.duration) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
+});
+
+// ---------- 表示モードとクイズ ----------
+function applyDisplayMode() {
+  const mannequin = $("display-mode").value !== "video";
+  // マネキン表示中は元動画の上を覆うため、標準コントロールは使えない
+  video.controls = !mannequin;
+  $("bg-row").hidden = $("display-mode").value !== "mannequin-solid";
+  if (lastResult) draw(lastResult);
+}
+$("display-mode").addEventListener("change", () => {
+  if ($("display-mode").value !== "video") {
+    $("show-skeleton").checked = false;
+    $("show-angles").checked = false;
+    $("show-trail").checked = false;
+  }
+  applyDisplayMode();
+});
+$("bg-color").addEventListener("input", () => lastResult && draw(lastResult));
+
+let loadedLabel = "";
+function showLoaded() {
+  if (!loadedLabel) return;
+  const hide = $("quiz").checked && !revealing;
+  setStatus(hide ? "読み込み完了（タイトルは非表示）" : `読み込み完了: ${loadedLabel}`);
+}
+$("quiz").addEventListener("change", () => {
+  const on = $("quiz").checked;
+  $("url").type = on ? "password" : "url";
+  $("reveal").hidden = !on;
+  if (on && $("display-mode").value === "video") {
+    $("display-mode").value = "mannequin-solid";
+    $("display-mode").dispatchEvent(new Event("change"));
+  }
+  showLoaded();
+});
+const setReveal = (on) => {
+  revealing = on;
+  $("player").classList.toggle("revealing", on);
+  showLoaded();
+  if (lastResult) draw(lastResult);
+};
+$("reveal").addEventListener("pointerdown", () => setReveal(true));
+["pointerup", "pointerleave", "pointercancel"].forEach((ev) =>
+  $("reveal").addEventListener(ev, () => revealing && setReveal(false))
+);
+
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
   if (e.key === ",") step(-1);
@@ -275,7 +431,8 @@ $("url-form").addEventListener("submit", async (e) => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || res.statusText);
     loadSrc(data.video_url, data.fps);
-    setStatus(`読み込み完了: ${data.title}`);
+    loadedLabel = data.title;
+    showLoaded();
   } catch (err) {
     setStatus(`エラー: ${err.message}`);
   } finally {
@@ -287,7 +444,9 @@ $("file").addEventListener("change", (e) => {
   const f = e.target.files[0];
   if (!f) return;
   loadSrc(URL.createObjectURL(f));
-  setStatus(`ローカル動画: ${f.name}`);
+  loadedLabel = f.name;
+  showLoaded();
 });
 
+applyDisplayMode();
 createLandmarker().catch((err) => setStatus(`モデル読み込み失敗: ${err.message}`));

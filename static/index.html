@@ -35,11 +35,24 @@
             <option value="1" selected>1x</option>
           </select>
         </label>
+        <input id="seek" type="range" min="0" max="1000" value="0" aria-label="再生位置">
         <span id="time">0.00s</span>
       </div>
     </section>
 
     <aside>
+      <h2>表示</h2>
+      <label>表示モード
+        <select id="display-mode">
+          <option value="video">元の動画</option>
+          <option value="mannequin-solid">マネキン（背景なし）</option>
+          <option value="mannequin-blur">マネキン（背景ぼかし）</option>
+        </select>
+      </label>
+      <label id="bg-row">背景色 <input type="color" id="bg-color" value="#2b3040"></label>
+      <label><input type="checkbox" id="quiz"> クイズモード（タイトルを隠す）</label>
+      <button id="reveal" type="button" hidden>押している間だけ正解を表示</button>
+
       <h2>設定</h2>
       <label>モデル
         <select id="model">

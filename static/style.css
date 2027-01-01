@@ -54,3 +54,10 @@ aside select { margin-left: auto; }
 #analysis { margin: 6px 0; }
 #analysis[hidden], #model-row[hidden] { display: none; }
 #analysis progress { width: 100%; }
+.build-row { display: flex; gap: 8px; }
+.build-row button { flex: 1; background: var(--accent); color: #fff; border-color: var(--accent); }
+#build-status { margin: 6px 0; min-height: 1em; overflow-wrap: anywhere; }
+#quiz-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+#quiz-list button { width: 100%; text-align: left; display: flex; justify-content: space-between; gap: 8px; }
+#quiz-list button.active { border-color: var(--accent); outline: 2px solid var(--accent); }
+#quiz-list small { color: var(--muted); }

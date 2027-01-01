@@ -46,6 +46,7 @@ let people = []; // 現在フレームで表示している人物
 let history = new Map(); // 手首の軌跡: key → [[x,y]|null, [x,y]|null][]
 let perfSamples = [];
 let revealing = false;
+let rallyRange = null; // クイズのラリー区間 { start, end }（この区間を繰り返し再生する）
 
 // ---------- 姿勢の取得 ----------
 // 表示時刻に最も近い解析フレームの番号
@@ -451,13 +452,17 @@ function updateTime() {
 // ---------- 再生ループ ----------
 function loop(_now, meta) {
   // mediaTime は表示中フレームの正確な時刻
-  if (!video.paused && !video.ended) update(meta?.mediaTime ?? video.currentTime);
+  if (!video.paused && !video.ended) {
+    if (rallyRange && video.currentTime >= rallyRange.end) video.currentTime = rallyRange.start;
+    update(meta?.mediaTime ?? video.currentTime);
+  }
   video.requestVideoFrameCallback(loop);
 }
 video.requestVideoFrameCallback(loop);
 
 video.addEventListener("loadeddata", () => {
   history.clear();
+  if (rallyRange) video.currentTime = rallyRange.start;
   update();
 });
 video.addEventListener("seeked", () => {
@@ -615,6 +620,8 @@ function loadVideo(data) {
   ballData = null;
   people = [];
   fps = data.fps || 30;
+  rallyRange = data.range || null;
+  document.querySelectorAll("#quiz-list button").forEach((b) => b.classList.toggle("active", b.dataset.clip === data.name));
   video.src = data.video_url;
   video.playbackRate = Number($("rate").value);
   loadedLabel = data.title || data.name;
@@ -661,6 +668,63 @@ $("file").addEventListener("change", (e) => {
   });
 });
 
+// ---------- クイズ一覧と自動作成 ----------
+let quizzes = [];
+async function loadQuizzes() {
+  quizzes = await (await fetch("/api/quizzes")).json();
+  const list = $("quiz-list");
+  list.innerHTML = "";
+  quizzes.forEach((q, i) => {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.clip = q.clip;
+    // 一覧では答え（タイトル）を出さない
+    const views = q.views ? `${(q.views / 10000).toFixed(1)}万回再生` : "";
+    btn.innerHTML = `<span>Q${i + 1}</span><small>${(q.end - q.start).toFixed(0)} 秒 · ${views}</small>`;
+    btn.addEventListener("click", () => startQuiz(q));
+    li.append(btn);
+    list.append(li);
+  });
+}
+
+function startQuiz(q) {
+  if (engine() !== "yolo") {
+    $("engine").value = "yolo";
+    $("model-row").hidden = true;
+  }
+  if (!$("quiz").checked) {
+    $("quiz").checked = true;
+    $("quiz").dispatchEvent(new Event("change"));
+  }
+  loadVideo({ name: q.clip, video_url: `/videos/${q.clip}`, title: q.title, fps: q.fps, range: { start: q.start, end: q.end } });
+  video.play().catch(() => {});
+}
+
+let buildTimer = null;
+let lastMade = 0;
+async function pollBuild() {
+  clearTimeout(buildTimer);
+  const st = await (await fetch("/api/quizzes/build")).json();
+  const running = st.state === "running";
+  $("build-quiz").disabled = running;
+  // 作成中のメッセージには動画タイトル（＝答え）が含まれるので、クイズモード中は伏せる
+  const msg = $("quiz").checked && running ? `作成中… ${st.made}/${st.target} 問` : st.message;
+  $("build-status").textContent = st.state === "idle" ? "" : msg;
+  if (st.made !== lastMade) {
+    lastMade = st.made;
+    await loadQuizzes();
+  }
+  if (running) buildTimer = setTimeout(pollBuild, 2000);
+  else await loadQuizzes();
+}
+$("build-quiz").addEventListener("click", async () => {
+  const res = await fetch(`/api/quizzes/build?count=${$("build-count").value}`, { method: "POST" });
+  if (!res.ok) return setStatus("クイズの作成を開始できません");
+  pollBuild();
+});
+
 applyLayout();
 applyQuiz();
+loadQuizzes().then(pollBuild).catch(() => {});
 applyEngine().catch((e) => setStatus(`エラー: ${e.message}`));

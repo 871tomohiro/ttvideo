@@ -51,6 +51,16 @@
     </section>
 
     <aside>
+      <h2>クイズ</h2>
+      <div class="build-row">
+        <button id="build-quiz" type="button">人気ラリーを探す</button>
+        <select id="build-count" aria-label="作る問題数">
+          <option value="1">1 問</option><option value="3" selected>3 問</option><option value="5">5 問</option>
+        </select>
+      </div>
+      <p id="build-status" class="muted"></p>
+      <ol id="quiz-list"></ol>
+
       <h2>表示</h2>
       <label>レイアウト
         <select id="layout">

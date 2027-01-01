@@ -11,6 +11,8 @@ dependencies = [
     "torch>=2.7",
     "torchvision>=0.22",
     "lap>=0.5.12",
+    "imageio-ffmpeg>=0.5",
+    "yt-dlp-ejs>=0.3",
 ]
 
 [tool.uv.sources]

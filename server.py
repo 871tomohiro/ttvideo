@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from pose import PoseAnalyzer, ball_path, pose_path
+from quiz import QuizBuilder
 
 BASE = Path(__file__).parent
 VIDEO_DIR = BASE / "videos"
@@ -25,6 +26,7 @@ ALLOWED_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", 
 
 app = FastAPI(title="TT Video Analyzer")
 analyzer = PoseAnalyzer(VIDEO_DIR)
+quiz_builder = QuizBuilder(VIDEO_DIR, analyzer)
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v"}
 
 
@@ -59,6 +61,7 @@ def download(req: DownloadRequest):
     _check_url(req.url)
     opts = {
         "quiet": True,
+        "js_runtimes": {"node": {}},  # YouTube の JavaScript の仕掛けを Node.js で解く
         "noplaylist": True,
         # 姿勢推定に音声は不要。ffmpeg なしでブラウザ再生できる H.264 の映像のみ mp4 を優先する
         "format": (
@@ -157,6 +160,23 @@ def ball(name: str):
 @app.get("/api/videos")
 def list_videos():
     return [{"name": p.name, "video_url": f"/videos/{p.name}"} for p in sorted(VIDEO_DIR.glob("*.mp4"))]
+
+
+@app.get("/api/quizzes")
+def quizzes():
+    return quiz_builder.store.load()
+
+
+@app.post("/api/quizzes/build")
+def build_quizzes(count: int = 3):
+    if not 1 <= count <= 10:
+        raise HTTPException(400, "count は 1〜10 にしてください")
+    return quiz_builder.start(count)
+
+
+@app.get("/api/quizzes/build")
+def build_status():
+    return quiz_builder.status
 
 
 app.mount("/videos", StaticFiles(directory=VIDEO_DIR), name="videos")

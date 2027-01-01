@@ -16,7 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from pose import PoseAnalyzer, ball_path, pose_path
-from quiz import QuizBuilder
+from quiz import QuizBuilder, channel_name
+from shorts import ShortRenderer
 
 BASE = Path(__file__).parent
 VIDEO_DIR = BASE / "videos"
@@ -27,6 +28,7 @@ ALLOWED_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", 
 app = FastAPI(title="TT Video Analyzer")
 analyzer = PoseAnalyzer(VIDEO_DIR)
 quiz_builder = QuizBuilder(VIDEO_DIR, analyzer)
+short_renderer = ShortRenderer(VIDEO_DIR)
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v"}
 
 
@@ -177,6 +179,25 @@ def build_quizzes(count: int = 3):
 @app.get("/api/quizzes/build")
 def build_status():
     return quiz_builder.status
+
+
+def _quiz(qid: str) -> dict:
+    for q in quiz_builder.store.load():
+        if q["id"] == qid:
+            return q
+    raise HTTPException(404, "クイズが見つかりません")
+
+
+@app.post("/api/quizzes/{qid}/short")
+def make_short(qid: str):
+    """クイズからショート動画（問題 2 回 → 答え）を作る。"""
+    return short_renderer.start(_quiz(qid), channel_name)
+
+
+@app.get("/api/quizzes/{qid}/short")
+def short_status(qid: str):
+    _quiz(qid)
+    return short_renderer.status(qid)
 
 
 app.mount("/videos", StaticFiles(directory=VIDEO_DIR), name="videos")

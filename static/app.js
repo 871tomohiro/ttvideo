@@ -688,7 +688,11 @@ async function loadQuizzes() {
   });
 }
 
+let currentQuiz = null;
 function startQuiz(q) {
+  currentQuiz = q;
+  $("short-box").hidden = false;
+  pollShort();
   if (engine() !== "yolo") {
     $("engine").value = "yolo";
     $("model-row").hidden = true;
@@ -700,6 +704,34 @@ function startQuiz(q) {
   loadVideo({ name: q.clip, video_url: `/videos/${q.clip}`, title: q.title, fps: q.fps, range: { start: q.start, end: q.end } });
   video.play().catch(() => {});
 }
+
+// ---------- ショート動画の作成 ----------
+let shortTimer = null;
+async function pollShort() {
+  clearTimeout(shortTimer);
+  const q = currentQuiz;
+  if (!q) return;
+  const st = await (await fetch(`/api/quizzes/${encodeURIComponent(q.id)}/short`)).json();
+  if (q !== currentQuiz) return;
+  const el = $("short-status");
+  $("make-short").disabled = st.state === "running";
+  $("make-short").textContent = st.state === "done" ? "ショート動画を作り直す" : "この問題のショート動画を作成";
+  if (st.state === "running") {
+    el.textContent = `作成中… ${Math.round(st.progress * 100)}%`;
+    shortTimer = setTimeout(pollShort, 1500);
+  } else if (st.state === "done") {
+    el.innerHTML = `<a href="${st.url}?v=${Date.now()}" target="_blank" rel="noopener">ショート動画を開く</a> · <a href="${st.url}" download>ダウンロード</a>`;
+  } else if (st.state === "error") {
+    el.textContent = `作成に失敗しました: ${st.error}`;
+  } else {
+    el.textContent = "";
+  }
+}
+$("make-short").addEventListener("click", async () => {
+  if (!currentQuiz) return;
+  await fetch(`/api/quizzes/${encodeURIComponent(currentQuiz.id)}/short`, { method: "POST" });
+  pollShort();
+});
 
 let buildTimer = null;
 let lastMade = 0;

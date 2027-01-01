@@ -61,3 +61,7 @@ aside select { margin-left: auto; }
 #quiz-list button { width: 100%; text-align: left; display: flex; justify-content: space-between; gap: 8px; }
 #quiz-list button.active { border-color: var(--accent); outline: 2px solid var(--accent); }
 #quiz-list small { color: var(--muted); }
+#short-box { margin-top: 8px; }
+#short-box[hidden] { display: none; }
+#make-short { width: 100%; }
+#short-status a { color: var(--accent); }

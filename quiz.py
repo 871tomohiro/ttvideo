@@ -79,7 +79,14 @@ def heatmap_peak(video_id: str) -> dict | None:
         return None
     top = max(hm, key=lambda h: h["value"])
     return {"start": top["start_time"], "end": top["end_time"], "value": top["value"],
-            "duration": info.get("duration"), "title": info.get("title"), "views": info.get("view_count")}
+            "duration": info.get("duration"), "title": info.get("title"), "views": info.get("view_count"),
+            "channel": info.get("channel")}
+
+
+def channel_name(video_id: str) -> str:
+    with yt_dlp.YoutubeDL({**YDL_BASE, "skip_download": True}) as y:
+        info = y.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    return info.get("channel") or info.get("uploader") or "YouTube"
 
 
 def download_section(video_id: str, a: float, b: float, video_dir: Path) -> Path:
@@ -194,6 +201,7 @@ class QuizBuilder:
                 "title": title,
                 "url": f"https://www.youtube.com/watch?v={v['id']}&t={int(a + rally['start'])}s",
                 "views": peak["views"] or v.get("view_count"),
+                "channel": peak["channel"],
                 "heat": round(peak["value"], 3),
                 "clip": clip.name,
                 "clip_offset": a,

@@ -39,16 +39,18 @@ const engine = () => $("engine").value;
 
 let currentName = null; // サーバー上の動画ファイル名
 let poseData = null; // YOLO 解析結果
+let ballData = null; // ボール位置 { balls: [[x,y]|null, ...] }（pose のフレームと同じ並び）
+let ballTrail = []; // 現在フレームから遡ったボール位置（新しい順）
+const BALL_TRAIL = 8;
 let people = []; // 現在フレームで表示している人物
 let history = new Map(); // 手首の軌跡: key → [[x,y]|null, [x,y]|null][]
 let perfSamples = [];
 let revealing = false;
 
 // ---------- 姿勢の取得 ----------
-function framePeopleYolo(time) {
+// 表示時刻に最も近い解析フレームの番号
+function frameIndexAt(time) {
   const frames = poseData.frames;
-  if (!frames.length) return [];
-  // 表示時刻に最も近いフレームを二分探索
   let lo = 0, hi = frames.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
@@ -56,7 +58,11 @@ function framePeopleYolo(time) {
     else hi = mid;
   }
   if (lo > 0 && Math.abs(frames[lo - 1].t - time) < Math.abs(frames[lo].t - time)) lo--;
-  return frames[lo].p.map((p) => {
+  return lo;
+}
+
+function framePeopleYolo(idx) {
+  return poseData.frames[idx].p.map((p) => {
     const k = [];
     for (let j = 0; j < 17; j++) k.push({ x: p.k[j * 3], y: p.k[j * 3 + 1], c: p.k[j * 3 + 2] });
     return { id: p.id, box: p.b, k };
@@ -115,8 +121,14 @@ function selectPlayers(all) {
 function update(time = video.currentTime) {
   if (!video.videoWidth) return redraw();
   let all = [];
-  if (engine() === "yolo" && poseData) all = framePeopleYolo(time);
-  else if (engine() === "mediapipe") all = framePeopleMediaPipe();
+  ballTrail = [];
+  if (engine() === "yolo" && poseData?.frames.length) {
+    const idx = frameIndexAt(time);
+    all = framePeopleYolo(idx);
+    if (ballData) {
+      for (let j = 0; j < BALL_TRAIL && idx - j >= 0; j++) ballTrail.push(ballData.balls[idx - j]);
+    }
+  } else if (engine() === "mediapipe") all = framePeopleMediaPipe();
   people = selectPlayers(all);
   updateTrails();
   redraw();
@@ -225,6 +237,22 @@ function drawOverlay() {
       }
     }
   });
+  // 元動画ではボールそのものが見えているので、黄色の輪で囲んで示す
+  drawBall(ctx, w, h, null, "#ffd60a", Math.max(6, h * 0.012));
+}
+
+// ボールと直前の軌跡を描く。trail[0] が現在フレーム
+function drawBall(c, w, h, fill, stroke, r) {
+  if (!$("show-ball").checked) return;
+  ballTrail.forEach((b, j) => {
+    if (!b) return;
+    c.globalAlpha = j === 0 ? 1 : 0.5 * (1 - j / BALL_TRAIL);
+    c.beginPath();
+    c.arc(b[0] * w, b[1] * h, j === 0 ? r : r * 0.7, 0, Math.PI * 2);
+    if (fill) { c.fillStyle = fill; c.fill(); }
+    if (stroke) { c.strokeStyle = stroke; c.lineWidth = 2; c.stroke(); }
+  });
+  c.globalAlpha = 1;
 }
 
 // 画面上の 2D 角度。正規化座標に動画サイズを掛けて縦横比を補正する
@@ -379,6 +407,7 @@ function drawMannequinView() {
   if (!video.videoWidth) return drawMessage(w, h, "動画を読み込んでください");
   if (engine() === "yolo" && !poseData) return drawMessage(w, h, analysisMessage || "解析待ち");
   people.forEach((p, i) => drawMannequin(p.k, MANNEQUIN_COLORS[i % MANNEQUIN_COLORS.length], w, h));
+  drawBall(mctx, w, h, "#ffffff", OUTLINE, Math.max(3, h * 0.007));
 }
 
 function redraw() {
@@ -447,16 +476,18 @@ function showAnalysis(job) {
   const pct = Math.round(job.progress * 100);
   $("analysis-text").textContent = {
     queued: "YOLO 解析の順番待ち…",
-    running: `YOLO 解析中 ${pct}%${job.speed ? `（${job.speed} フレーム/秒）` : ""}`,
+    running: `${job.stage === "ball" ? "ボール検出中" : "YOLO 姿勢推定中"} ${pct}%${job.speed ? `（${job.speed} フレーム/秒）` : ""}`,
     error: `解析エラー: ${job.error}`,
     done: "解析完了",
   }[job.state] ?? "";
-  analysisMessage = job.state === "error" ? "解析に失敗しました" : `解析中… ${pct}%`;
+  analysisMessage = job.state === "error" ? "解析に失敗しました"
+    : `${job.stage === "ball" ? "ボール検出中" : "姿勢推定中"}… ${pct}%`;
 }
 
 async function startYolo(name) {
   clearTimeout(pollTimer);
   poseData = null;
+  ballData = null;
   const api = `/api/analyze/${encodeURIComponent(name)}`;
   let job = await (await fetch(api)).json();
   if (job.state !== "done") job = await (await fetch(api, { method: "POST" })).json();
@@ -465,11 +496,14 @@ async function startYolo(name) {
     redraw();
     if (job.state === "error") return;
     if (job.state === "done") {
-      const res = await fetch(`/api/pose/${encodeURIComponent(name)}`);
-      if (!res.ok) throw new Error("解析結果を取得できません");
-      const data = await res.json();
+      const [pres, bres] = await Promise.all(
+        ["pose", "ball"].map((kind) => fetch(`/api/${kind}/${encodeURIComponent(name)}`))
+      );
+      if (!pres.ok || !bres.ok) throw new Error("解析結果を取得できません");
+      const [pdata, bdata] = await Promise.all([pres.json(), bres.json()]);
       if (name !== currentName || engine() !== "yolo") return;
-      poseData = data;
+      poseData = pdata;
+      ballData = bdata;
       history.clear();
       update();
       return;
@@ -516,7 +550,7 @@ document.querySelectorAll("[data-step]").forEach((b) =>
 $("play").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
 $("rate").addEventListener("change", (e) => (video.playbackRate = Number(e.target.value)));
 $("num-poses").addEventListener("change", () => update());
-["show-skeleton", "show-angles", "show-trail"].forEach((id) => $(id).addEventListener("change", redraw));
+["show-skeleton", "show-angles", "show-trail", "show-ball"].forEach((id) => $(id).addEventListener("change", redraw));
 $("seek").addEventListener("input", (e) => {
   if (video.duration) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
 });
@@ -577,6 +611,7 @@ document.addEventListener("keydown", (e) => {
 function loadVideo(data) {
   currentName = data.name;
   poseData = null;
+  ballData = null;
   people = [];
   fps = data.fps || 30;
   video.src = data.video_url;

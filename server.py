@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from pose import PoseAnalyzer, pose_path
+from pose import PoseAnalyzer, ball_path, pose_path
 
 BASE = Path(__file__).parent
 VIDEO_DIR = BASE / "videos"
@@ -121,7 +121,8 @@ async def upload(request: Request, filename: str = "video.mp4"):
 
 
 def _job_json(job):
-    return {"state": job.state, "progress": job.progress, "error": job.error, "speed": round(job.fps_proc, 1)}
+    return {"state": job.state, "stage": job.stage, "progress": job.progress, "error": job.error,
+            "speed": round(job.fps_proc, 1)}
 
 
 @app.post("/api/analyze/{name}")
@@ -136,13 +137,21 @@ def analyze_status(name: str):
     return _job_json(analyzer.status(name))
 
 
-@app.get("/api/pose/{name}")
-def pose(name: str):
-    path = pose_path(_video_file(name))
+def _gz_json(path: Path):
     if not path.exists():
         raise HTTPException(404, "まだ解析されていません")
     # 事前に gzip 済みのファイルをそのまま返し、ブラウザに展開させる
     return FileResponse(path, media_type="application/json", headers={"Content-Encoding": "gzip"})
+
+
+@app.get("/api/pose/{name}")
+def pose(name: str):
+    return _gz_json(pose_path(_video_file(name)))
+
+
+@app.get("/api/ball/{name}")
+def ball(name: str):
+    return _gz_json(ball_path(_video_file(name)))
 
 
 @app.get("/api/videos")

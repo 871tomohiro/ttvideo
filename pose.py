@@ -11,6 +11,10 @@ gzip 圧縮した JSON に保存する。解析は GPU を 1 つ使う前提で�
   ]
 }
 座標は 0〜1 に正規化し、小数 4 桁に丸める。c はキーポイントの信頼度。
+
+続けてボールの位置を ball.py で求め、videos/<name>.ball.json.gz に保存する:
+{"version": 1, "balls": [[x, y] または null, ...]}  （pose の frames と同じ並び）
+姿勢推定が済んでいる動画は、ボールの解析だけを行う。
 """
 from __future__ import annotations
 
@@ -33,6 +37,7 @@ class Job:
     name: str
     state: str = "queued"  # queued / running / done / error
     progress: float = 0.0
+    stage: str = "pose"  # pose（姿勢推定）/ ball（ボール検出）
     error: str | None = None
     started: float | None = None
     fps_proc: float = 0.0  # 解析速度（フレーム/秒）
@@ -40,6 +45,21 @@ class Job:
 
 def pose_path(video: Path) -> Path:
     return video.with_name(video.stem + ".pose.json.gz")
+
+
+def ball_path(video: Path) -> Path:
+    return video.with_name(video.stem + ".ball.json.gz")
+
+
+def is_done(video: Path) -> bool:
+    return pose_path(video).exists() and ball_path(video).exists()
+
+
+def _write_gz(path: Path, data: dict):
+    tmp = path.with_suffix(".tmp")
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        json.dump(data, f, separators=(",", ":"))
+    tmp.replace(path)
 
 
 class PoseAnalyzer:
@@ -58,7 +78,7 @@ class PoseAnalyzer:
             job = self.jobs.get(name)
         if job:
             return job
-        if pose_path(video).exists():
+        if is_done(video):
             return Job(name, state="done", progress=1.0)
         return Job(name, state="none")
 
@@ -67,7 +87,7 @@ class PoseAnalyzer:
             job = self.jobs.get(name)
             if job and job.state in ("queued", "running"):
                 return job
-            if pose_path(self.video_dir / name).exists():
+            if is_done(self.video_dir / name):
                 return Job(name, state="done", progress=1.0)
             job = Job(name)
             self.jobs[name] = job
@@ -94,7 +114,11 @@ class PoseAnalyzer:
             job.state = "running"
             job.started = time.time()
             try:
-                self._analyze(self.video_dir / name, job)
+                video = self.video_dir / name
+                if not pose_path(video).exists():
+                    self._analyze(video, job)
+                job.stage, job.progress, job.fps_proc = "ball", 0.0, 0.0
+                self._analyze_ball(video, job)
                 job.state = "done"
                 job.progress = 1.0
             except Exception as e:  # 解析失敗はジョブの状態として返す
@@ -154,11 +178,40 @@ class PoseAnalyzer:
             "height": height,
             "frames": frames,
         }
-        out = pose_path(video)
-        tmp = out.with_suffix(".tmp")
-        with gzip.open(tmp, "wt", encoding="utf-8") as f:
-            json.dump(data, f, separators=(",", ":"))
-        tmp.replace(out)
+        _write_gz(pose_path(video), data)
+
+    def _analyze_ball(self, video: Path, job: Job):
+        import cv2
+
+        from ball import CandidateDetector, track
+
+        with gzip.open(pose_path(video), "rt", encoding="utf-8") as f:
+            pose = json.load(f)
+        frames = pose["frames"]
+        cap = cv2.VideoCapture(str(video))
+        if not cap.isOpened():
+            raise RuntimeError("動画を開けません")
+        det = CandidateDetector()
+        # 候補は前後差分のため 1 フレーム遅れて出てくる。先頭と末尾のフレームは候補なし
+        cands: list = [[]]
+        t0 = time.time()
+        try:
+            for idx, fr in enumerate(frames):
+                ok, img = cap.read()
+                if not ok:
+                    break
+                # 選手の体の内側は除外する（大きく映っている 4 人まで）
+                c = det.push(img, [p["b"] for p in fr["p"][:4]])
+                if c is not None:
+                    cands.append(c)
+                if idx % 50 == 0:
+                    job.progress = min(idx / len(frames), 0.999)
+                    job.fps_proc = idx / max(time.time() - t0, 1e-6)
+        finally:
+            cap.release()
+        cands = (cands + [[]] * len(frames))[: len(frames)]
+        balls = track(cands, pose["width"], pose["height"], pose["fps"])
+        _write_gz(ball_path(video), {"version": 1, "balls": balls})
 
 
 def _people(res, width: int, height: int) -> list[dict]:

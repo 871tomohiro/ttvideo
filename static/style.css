@@ -47,3 +47,6 @@ aside select { margin-left: auto; }
 #cover[hidden] { display: none; }
 #cover span { font-size: 72px; font-weight: 700; line-height: 1; }
 #cover small { font-size: 14px; color: #9099ab; }
+#analysis { margin: 6px 0; }
+#analysis[hidden], #model-row[hidden] { display: none; }
+#analysis progress { width: 100%; }

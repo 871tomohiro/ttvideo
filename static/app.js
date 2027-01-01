@@ -1,28 +1,31 @@
-import {
-  PoseLandmarker,
-  FilesetResolver,
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+// 卓球フォーム解析 フロントエンド
+// 姿勢は COCO 17 点の形式に統一して扱う:
+//   0 鼻, 1 左目, 2 右目, 3 左耳, 4 右耳, 5 左肩, 6 右肩, 7 左肘, 8 右肘, 9 左手首, 10 右手首,
+//   11 左腰, 12 右腰, 13 左膝, 14 右膝, 15 左足首, 16 右足首
+// YOLO（サーバーで事前解析）と MediaPipe（ブラウザで即時推定）のどちらの結果もこの形式に変換する。
 
-const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
-const MODEL = (name) =>
+const MP_VERSION = "0.10.14";
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
+const MP_MODEL = (name) =>
   `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${name}/float16/1/pose_landmarker_${name}.task`;
+// MediaPipe 33 点 → COCO 17 点
+const MP_TO_COCO = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
 const COLORS = ["#ff4d4f", "#36cfc9", "#ffc53d", "#9254de"];
-// 顔の細かい点は省き、体幹と四肢だけ結ぶ
 const CONNECTIONS = [
-  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
-  [11, 23], [12, 24], [23, 24],
-  [23, 25], [25, 27], [27, 31], [24, 26], [26, 28], [28, 32],
-  [15, 19], [16, 20], [0, 11], [0, 12],
+  [5, 6], [5, 7], [7, 9], [6, 8], [8, 10],
+  [5, 11], [6, 12], [11, 12],
+  [11, 13], [13, 15], [12, 14], [14, 16],
+  [0, 1], [0, 2], [1, 3], [2, 4],
 ];
-const BODY_POINTS = [0, 11, 12, 13, 14, 15, 16, 19, 20, 23, 24, 25, 26, 27, 28, 31, 32];
 // [表示名, a, 頂点, c]  頂点での角度 ∠abc
 const ANGLES = [
-  ["右肘", 12, 14, 16], ["左肘", 11, 13, 15],
-  ["右肩", 24, 12, 14], ["左肩", 23, 11, 13],
-  ["右膝", 24, 26, 28], ["左膝", 23, 25, 27],
+  ["右肘", 6, 8, 10], ["左肘", 5, 7, 9],
+  ["右肩", 12, 6, 8], ["左肩", 11, 5, 7],
+  ["右膝", 12, 14, 16], ["左膝", 11, 13, 15],
 ];
-const WRISTS = [15, 16];
+const WRISTS = [9, 10];
+const KP_MIN = 0.3; // これ未満の信頼度の点は描かない
 
 const $ = (id) => document.getElementById(id);
 const video = $("video");
@@ -30,66 +33,119 @@ const canvas = $("overlay");
 const ctx = canvas.getContext("2d");
 const mCanvas = $("mannequin");
 const mctx = mCanvas.getContext("2d");
-const statusEl = $("status");
 
-let vision = null;
-let landmarker = null;
-let lastTs = -1;
-let trails = []; // trails[person][wrist] = [{x,y}]
-let lastResult = null;
+const setStatus = (t) => ($("status").textContent = t);
+const engine = () => $("engine").value;
+
+let currentName = null; // サーバー上の動画ファイル名
+let poseData = null; // YOLO 解析結果
+let people = []; // 現在フレームで表示している人物
+let history = new Map(); // 手首の軌跡: key → [[x,y]|null, [x,y]|null][]
 let perfSamples = [];
+let revealing = false;
 
-const setStatus = (t) => (statusEl.textContent = t);
-
-async function createLandmarker() {
-  setStatus("モデル読み込み中…");
-  vision ??= await FilesetResolver.forVisionTasks(WASM);
-  landmarker?.close();
-  const opts = (delegate) => ({
-    baseOptions: { modelAssetPath: MODEL($("model").value), delegate },
-    runningMode: "VIDEO",
-    numPoses: Number($("num-poses").value),
-    minPoseDetectionConfidence: 0.5,
-    minPosePresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
+// ---------- 姿勢の取得 ----------
+function framePeopleYolo(time) {
+  const frames = poseData.frames;
+  if (!frames.length) return [];
+  // 表示時刻に最も近いフレームを二分探索
+  let lo = 0, hi = frames.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid].t < time) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(frames[lo - 1].t - time) < Math.abs(frames[lo].t - time)) lo--;
+  return frames[lo].p.map((p) => {
+    const k = [];
+    for (let j = 0; j < 17; j++) k.push({ x: p.k[j * 3], y: p.k[j * 3 + 1], c: p.k[j * 3 + 2] });
+    return { id: p.id, box: p.b, k };
   });
+}
+
+let mp = null; // { landmarker, lastTs }
+async function ensureMediaPipe() {
+  if (mp) return mp;
+  setStatus("MediaPipe モデル読み込み中…");
+  const { PoseLandmarker, FilesetResolver } = await import(`${MP_BASE}/vision_bundle.mjs`);
+  const vision = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+  const opts = (delegate) => ({
+    baseOptions: { modelAssetPath: MP_MODEL($("model").value), delegate },
+    runningMode: "VIDEO",
+    numPoses: 4,
+  });
+  let landmarker;
   try {
     landmarker = await PoseLandmarker.createFromOptions(vision, opts("GPU"));
   } catch {
     landmarker = await PoseLandmarker.createFromOptions(vision, opts("CPU"));
   }
-  lastTs = -1;
-  trails = [];
-  setStatus("準備完了");
-  if (video.readyState >= 2) detectAndDraw();
+  mp = { landmarker, lastTs: -1 };
+  setStatus("MediaPipe 準備完了");
+  return mp;
 }
 
-// ---------- 推論と描画 ----------
-function detectAndDraw() {
-  if (!landmarker || video.readyState < 2) return;
+function framePeopleMediaPipe() {
+  if (!mp || video.readyState < 2) return [];
   // VIDEO モードはタイムスタンプが単調増加である必要があるため、実時間を使う
-  const ts = Math.max(performance.now(), lastTs + 1);
-  lastTs = ts;
+  const ts = Math.max(performance.now(), mp.lastTs + 1);
+  mp.lastTs = ts;
   const t0 = performance.now();
-  lastResult = landmarker.detectForVideo(video, ts);
+  const res = mp.landmarker.detectForVideo(video, ts);
   perfSamples.push(performance.now() - t0);
   if (perfSamples.length > 30) perfSamples.shift();
-  updateTrails(lastResult);
-  draw(lastResult);
-  renderAngles(lastResult);
+  return res.landmarks.map((lm, i) => {
+    const k = MP_TO_COCO.map((idx) => ({ x: lm[idx].x, y: lm[idx].y, c: lm[idx].visibility ?? 1 }));
+    const xs = k.map((p) => p.x), ys = k.map((p) => p.y);
+    return { id: i, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], k };
+  });
+}
+
+// 映り込んだ審判・観客より、大きく映っている人を選手とみなす。色は左から順に固定
+function selectPlayers(all) {
+  const n = Number($("num-poses").value);
+  const area = (p) => (p.box[2] - p.box[0]) * (p.box[3] - p.box[1]);
+  return all
+    .filter((p) => p.k.filter((q) => q.c >= KP_MIN).length >= 6)
+    .sort((a, b) => area(b) - area(a))
+    .slice(0, n)
+    .sort((a, b) => a.box[0] + a.box[2] - (b.box[0] + b.box[2]));
+}
+
+function update(time = video.currentTime) {
+  if (!video.videoWidth) return redraw();
+  let all = [];
+  if (engine() === "yolo" && poseData) all = framePeopleYolo(time);
+  else if (engine() === "mediapipe") all = framePeopleMediaPipe();
+  people = selectPlayers(all);
+  updateTrails();
+  redraw();
+  renderAngles();
   updateTime();
 }
 
-function updateTime() {
-  $("time").textContent = `${video.currentTime.toFixed(2)}s`;
-  if (video.duration) $("seek").value = Math.round((video.currentTime / video.duration) * 1000);
+function updateTrails() {
+  const maxLen = Number($("trail-len").value);
+  const seen = new Set();
+  people.forEach((p, i) => {
+    // YOLO はトラッキング ID、MediaPipe は並び順で同一人物を判定
+    const key = engine() === "yolo" ? `id${p.id}` : `i${i}`;
+    seen.add(key);
+    const h = history.get(key) ?? [];
+    h.push(WRISTS.map((w) => (p.k[w].c >= 0.5 ? [p.k[w].x, p.k[w].y] : null)));
+    while (h.length > maxLen) h.shift();
+    history.set(key, h);
+    p.trailKey = key;
+  });
+  for (const k of history.keys()) if (!seen.has(k)) history.delete(k);
 }
 
-function fitCanvas() {
+// ---------- 描画（元動画の上の骨格） ----------
+function fitOverlay() {
   const r = video.getBoundingClientRect();
-  // video 要素内で実際に映像が表示されている矩形（レターボックス考慮）
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw) return null;
+  // video 要素内で実際に映像が表示されている矩形（レターボックス考慮）
   const scale = Math.min(r.width / vw, r.height / vh);
   const w = vw * scale, h = vh * scale;
   const dpr = window.devicePixelRatio || 1;
@@ -103,28 +159,94 @@ function fitCanvas() {
   return { w, h };
 }
 
-function updateTrails(result) {
-  const maxLen = Number($("trail-len").value);
-  result.landmarks.forEach((lm, i) => {
-    trails[i] ??= [[], []];
-    WRISTS.forEach((idx, k) => {
-      const p = lm[idx];
-      const tr = trails[i][k];
-      if ((p.visibility ?? 1) > 0.5) tr.push({ x: p.x, y: p.y });
-      while (tr.length > maxLen) tr.shift();
-    });
+function drawOverlay() {
+  const size = fitOverlay();
+  if (!size) return;
+  const { w, h } = size;
+  ctx.clearRect(0, 0, w, h);
+  const showSkel = $("show-skeleton").checked;
+  const showAng = $("show-angles").checked;
+  const showTrail = $("show-trail").checked;
+
+  people.forEach((p, i) => {
+    const color = COLORS[i % COLORS.length];
+    const P = (j) => ({ x: p.k[j].x * w, y: p.k[j].y * h, c: p.k[j].c });
+
+    if (showTrail) {
+      const h2 = history.get(p.trailKey) ?? [];
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      for (let wi = 0; wi < 2; wi++) {
+        for (let j = 1; j < h2.length; j++) {
+          const a = h2[j - 1][wi], b = h2[j][wi];
+          if (!a || !b) continue;
+          ctx.globalAlpha = j / h2.length;
+          ctx.beginPath();
+          ctx.moveTo(a[0] * w, a[1] * h);
+          ctx.lineTo(b[0] * w, b[1] * h);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (showSkel) {
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = color;
+      for (const [a, b] of CONNECTIONS) {
+        const pa = P(a), pb = P(b);
+        if (pa.c < KP_MIN || pb.c < KP_MIN) continue;
+        ctx.beginPath();
+        ctx.moveTo(pa.x, pa.y);
+        ctx.lineTo(pb.x, pb.y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#fff";
+      for (let j = 0; j < 17; j++) {
+        const q = P(j);
+        if (q.c < KP_MIN) continue;
+        ctx.beginPath();
+        ctx.arc(q.x, q.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (showAng) {
+      ctx.font = "bold 12px system-ui, sans-serif";
+      for (const [, a, b, c] of ANGLES) {
+        const deg = angleAt(p.k, a, b, c);
+        if (deg == null) continue;
+        const q = P(b);
+        const text = `${Math.round(deg)}°`;
+        ctx.fillStyle = "rgba(0,0,0,.6)";
+        ctx.fillRect(q.x + 6, q.y - 16, ctx.measureText(text).width + 6, 16);
+        ctx.fillStyle = "#fff";
+        ctx.fillText(text, q.x + 9, q.y - 4);
+      }
+    }
   });
+}
+
+// 画面上の 2D 角度。正規化座標に動画サイズを掛けて縦横比を補正する
+function angleAt(k, a, b, c) {
+  const A = k[a], B = k[b], C = k[c];
+  if ([A, B, C].some((p) => p.c < 0.5)) return null;
+  const sx = video.videoWidth, sy = video.videoHeight;
+  const v1 = [(A.x - B.x) * sx, (A.y - B.y) * sy];
+  const v2 = [(C.x - B.x) * sx, (C.y - B.y) * sy];
+  const n = Math.hypot(...v1) * Math.hypot(...v2);
+  if (!n) return null;
+  const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / n;
+  return (Math.acos(Math.min(1, Math.max(-1, cos))) * 180) / Math.PI;
 }
 
 // ---------- マネキン描画 ----------
 const MANNEQUIN_COLORS = ["#eef0f4", "#3f7be0", "#e3a33a", "#8e62d9"];
 const OUTLINE = "#1a1f2b";
-let revealing = false;
 
 // マネキン用キャンバスを元動画と同じ縦横比でペイン幅に合わせる
 function fitMannequin() {
-  const vw = video.videoWidth, vh = video.videoHeight;
-  if (!vw) return null;
+  const vw = video.videoWidth || 16, vh = video.videoHeight || 9;
   let w = $("mannequin-box").clientWidth;
   let h = (w * vh) / vw;
   const maxH = window.innerHeight * 0.7;
@@ -139,20 +261,8 @@ function fitMannequin() {
   return { w, h };
 }
 
-function drawMannequinView(result) {
-  if ($("layout").value === "original") return;
-  const size = fitMannequin();
-  if (!size) return;
-  const { w, h } = size;
-  mctx.clearRect(0, 0, w, h);
-  drawBackground(w, h);
-  result.landmarks.forEach((lm, i) =>
-    drawMannequin(lm, MANNEQUIN_COLORS[i % MANNEQUIN_COLORS.length], w, h)
-  );
-}
-
 function drawBackground(w, h) {
-  if ($("bg-mode").value === "blur") {
+  if ($("bg-mode").value === "blur" && video.videoWidth) {
     mctx.filter = "blur(28px)";
     mctx.drawImage(video, -40, -40, w + 80, h + 80);
     mctx.filter = "none";
@@ -162,6 +272,14 @@ function drawBackground(w, h) {
     mctx.fillStyle = $("bg-color").value;
     mctx.fillRect(0, 0, w, h);
   }
+}
+
+function drawMessage(w, h, text) {
+  mctx.fillStyle = "rgba(255,255,255,.75)";
+  mctx.font = "16px system-ui, sans-serif";
+  mctx.textAlign = "center";
+  mctx.fillText(text, w / 2, h / 2);
+  mctx.textAlign = "start";
 }
 
 function drawLimb(a, b, wd, color) {
@@ -185,149 +303,101 @@ function drawLimb(a, b, wd, color) {
   mctx.stroke();
 }
 
-function drawMannequin(lm, color, w, h) {
-  const P = (i) => ({ x: lm[i].x * w, y: lm[i].y * h, z: lm[i].z });
-  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 });
-  const ls = P(11), rs = P(12), lh = P(23), rh = P(24);
+function drawMannequin(k, color, w, h) {
+  const P = (i) => ({ x: k[i].x * w, y: k[i].y * h, c: k[i].c });
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, c: Math.min(a.c, b.c) });
+  const ext = (a, b, r) => ({ x: b.x + (b.x - a.x) * r, y: b.y + (b.y - a.y) * r, c: b.c });
+  const ls = P(5), rs = P(6), lh = P(11), rh = P(12);
+  if (Math.min(ls.c, rs.c, lh.c, rh.c) < 0.2) return; // 胴体が取れていない人は描かない
   const ms = mid(ls, rs), mh = mid(lh, rh);
   const T = Math.hypot(ms.x - mh.x, ms.y - mh.y) || 1; // 胴の長さを体格の基準にする
-  const vis = (i) => (lm[i].visibility ?? 1) > 0.1;
-  const earsOk = vis(7) && vis(8);
-  const head = earsOk ? mid(P(7), P(8)) : P(0);
 
-  const parts = [];
-  const limb = (a, b, k) => parts.push({ kind: "limb", a, b, wd: k * T, z: (a.z + b.z) / 2 });
-  limb(P(11), P(13), 0.24); limb(P(13), P(15), 0.19);
-  limb(P(12), P(14), 0.24); limb(P(14), P(16), 0.19);
-  limb(P(15), mid(P(17), P(19)), 0.15); limb(P(16), mid(P(18), P(20)), 0.15);
-  limb(P(23), P(25), 0.34); limb(P(25), P(27), 0.26);
-  limb(P(24), P(26), 0.34); limb(P(26), P(28), 0.26);
-  limb(P(29), P(31), 0.16); limb(P(30), P(32), 0.16);
-  limb(ms, head, 0.18);
-  parts.push({ kind: "torso", z: (ls.z + rs.z + lh.z + rh.z) / 4 });
-  parts.push({ kind: "head", z: head.z });
+  // 頭の位置: 両耳の中点、取れなければ鼻。どちらも無ければ首の延長上
+  let head;
+  if (k[3].c > KP_MIN && k[4].c > KP_MIN) head = mid(P(3), P(4));
+  else if (k[0].c > KP_MIN) head = P(0);
+  else head = ext(mh, ms, 0.45);
+  // 顔の向き（足先の向きに使う）: 鼻が腰の中心より右なら右向き
+  const facing = k[0].c > KP_MIN ? Math.sign(P(0).x - mh.x) || 1 : 1;
 
-  // z が大きい（カメラから遠い）順に描いて前後関係を表現する
-  parts.sort((p, q) => q.z - p.z);
-  for (const part of parts) {
-    if (part.kind === "limb") {
-      drawLimb(part.a, part.b, part.wd, color);
-    } else if (part.kind === "torso") {
-      mctx.lineJoin = "round";
-      const path = () => {
-        mctx.beginPath();
-        mctx.moveTo(ls.x, ls.y); mctx.lineTo(rs.x, rs.y);
-        mctx.lineTo(rh.x, rh.y); mctx.lineTo(lh.x, lh.y);
-        mctx.closePath();
-      };
-      mctx.strokeStyle = OUTLINE; mctx.lineWidth = 0.36 * T + 3; path(); mctx.stroke();
-      mctx.strokeStyle = color; mctx.fillStyle = color; mctx.lineWidth = 0.36 * T; path();
-      mctx.stroke(); mctx.fill();
-    } else {
-      const ang = Math.atan2(head.y - ms.y, head.x - ms.x) + Math.PI / 2;
-      mctx.beginPath();
-      mctx.ellipse(head.x, head.y, 0.2 * T, 0.26 * T, ang, 0, Math.PI * 2);
-      mctx.fillStyle = color; mctx.fill();
-      mctx.strokeStyle = OUTLINE; mctx.lineWidth = 1.5; mctx.stroke();
-      mctx.beginPath();
-      mctx.ellipse(head.x - 0.06 * T, head.y - 0.08 * T, 0.07 * T, 0.09 * T, ang, 0, Math.PI * 2);
-      mctx.fillStyle = "rgba(255,255,255,.25)"; mctx.fill();
-    }
-  }
-}
-
-function draw(result) {
-  const size = fitCanvas();
-  if (!size) return;
-  const { w, h } = size;
-  ctx.clearRect(0, 0, w, h);
-  const showSkel = $("show-skeleton").checked;
-  const showAng = $("show-angles").checked;
-  const showTrail = $("show-trail").checked;
-
-  drawMannequinView(result);
-
-  result.landmarks.forEach((lm, i) => {
-    const color = COLORS[i % COLORS.length];
-    const P = (idx) => ({ x: lm[idx].x * w, y: lm[idx].y * h, v: lm[idx].visibility ?? 1 });
-
-    if (showTrail && trails[i]) {
-      trails[i].forEach((tr) => {
-        for (let j = 1; j < tr.length; j++) {
-          ctx.strokeStyle = color;
-          ctx.globalAlpha = j / tr.length;
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.moveTo(tr[j - 1].x * w, tr[j - 1].y * h);
-          ctx.lineTo(tr[j].x * w, tr[j].y * h);
-          ctx.stroke();
-        }
-      });
-      ctx.globalAlpha = 1;
-    }
-
-    if (showSkel) {
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = color;
-      for (const [a, b] of CONNECTIONS) {
-        const pa = P(a), pb = P(b);
-        if (pa.v < 0.3 || pb.v < 0.3) continue;
-        ctx.beginPath();
-        ctx.moveTo(pa.x, pa.y);
-        ctx.lineTo(pb.x, pb.y);
-        ctx.stroke();
-      }
-      ctx.fillStyle = "#fff";
-      for (const idx of BODY_POINTS) {
-        const p = P(idx);
-        if (p.v < 0.3) continue;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
-        ctx.fill();
+  const side = (isRight) => {
+    const s = isRight ? [6, 8, 10, 12, 14, 16] : [5, 7, 9, 11, 13, 15];
+    const [sh, el, wr, hp, kn, an] = s.map(P);
+    const parts = [];
+    if (el.c > 0.2) {
+      parts.push([sh, el, 0.24]);
+      if (wr.c > 0.2) {
+        parts.push([el, wr, 0.19]);
+        parts.push([wr, ext(el, wr, 0.3), 0.16]); // 手
       }
     }
-
-    if (showAng) {
-      ctx.font = "bold 12px system-ui, sans-serif";
-      for (const [, a, b, c] of ANGLES) {
-        const deg = angleAt(lm, a, b, c);
-        if (deg == null) continue;
-        const p = P(b);
-        const text = `${Math.round(deg)}°`;
-        ctx.fillStyle = "rgba(0,0,0,.6)";
-        ctx.fillRect(p.x + 6, p.y - 16, ctx.measureText(text).width + 6, 16);
-        ctx.fillStyle = "#fff";
-        ctx.fillText(text, p.x + 9, p.y - 4);
+    if (kn.c > 0.2) {
+      parts.push([hp, kn, 0.34]);
+      if (an.c > 0.2) {
+        parts.push([kn, an, 0.26]);
+        parts.push([an, { x: an.x + facing * 0.2 * T, y: an.y + 0.03 * T }, 0.15]); // 足先
       }
     }
-  });
+    const conf = s.reduce((sum, i) => sum + k[i].c, 0) / s.length;
+    return { parts, conf };
+  };
+  // 奥行きが無いので、信頼度の低い側（隠れている側）を胴体の奥に描く
+  const sides = [side(false), side(true)].sort((a, b) => a.conf - b.conf);
+  const limbs = (sd) => sd.parts.forEach(([a, b, r]) => drawLimb(a, b, r * T, color));
+
+  limbs(sides[0]);
+  // 胴体
+  mctx.lineJoin = "round";
+  const path = () => {
+    mctx.beginPath();
+    mctx.moveTo(ls.x, ls.y); mctx.lineTo(rs.x, rs.y);
+    mctx.lineTo(rh.x, rh.y); mctx.lineTo(lh.x, lh.y);
+    mctx.closePath();
+  };
+  mctx.strokeStyle = OUTLINE; mctx.lineWidth = 0.36 * T + 3; path(); mctx.stroke();
+  mctx.strokeStyle = color; mctx.fillStyle = color; mctx.lineWidth = 0.36 * T; path();
+  mctx.stroke(); mctx.fill();
+  drawLimb(ms, head, 0.18 * T, color); // 首
+  limbs(sides[1]);
+  // 頭（顔は描かない）
+  const ang = Math.atan2(head.y - ms.y, head.x - ms.x) + Math.PI / 2;
+  mctx.beginPath();
+  mctx.ellipse(head.x, head.y, 0.2 * T, 0.26 * T, ang, 0, Math.PI * 2);
+  mctx.fillStyle = color; mctx.fill();
+  mctx.strokeStyle = OUTLINE; mctx.lineWidth = 1.5; mctx.stroke();
+  mctx.beginPath();
+  mctx.ellipse(head.x - 0.06 * T, head.y - 0.08 * T, 0.07 * T, 0.09 * T, ang, 0, Math.PI * 2);
+  mctx.fillStyle = "rgba(255,255,255,.25)"; mctx.fill();
 }
 
-// 2D 画像座標での角度（x,y を使用）。縦横比を考慮するため正規化座標に動画サイズを掛ける
-function angleAt(lm, a, b, c) {
-  const A = lm[a], B = lm[b], C = lm[c];
-  if ([A, B, C].some((p) => (p.visibility ?? 1) < 0.5)) return null;
-  const sx = video.videoWidth, sy = video.videoHeight;
-  const v1 = [(A.x - B.x) * sx, (A.y - B.y) * sy];
-  const v2 = [(C.x - B.x) * sx, (C.y - B.y) * sy];
-  const dot = v1[0] * v2[0] + v1[1] * v2[1];
-  const n = Math.hypot(...v1) * Math.hypot(...v2);
-  if (!n) return null;
-  return (Math.acos(Math.min(1, Math.max(-1, dot / n))) * 180) / Math.PI;
+let analysisMessage = "";
+function drawMannequinView() {
+  if ($("layout").value === "original") return;
+  const { w, h } = fitMannequin();
+  mctx.clearRect(0, 0, w, h);
+  drawBackground(w, h);
+  if (!video.videoWidth) return drawMessage(w, h, "動画を読み込んでください");
+  if (engine() === "yolo" && !poseData) return drawMessage(w, h, analysisMessage || "解析待ち");
+  people.forEach((p, i) => drawMannequin(p.k, MANNEQUIN_COLORS[i % MANNEQUIN_COLORS.length], w, h));
 }
 
-function renderAngles(result) {
+function redraw() {
+  drawOverlay();
+  drawMannequinView();
+}
+
+function renderAngles() {
   const el = $("angles");
-  if (!result.landmarks.length) {
+  if (!people.length) {
     el.innerHTML = '<p class="muted">人物が検出されていません</p>';
   } else {
-    const head = result.landmarks
+    const head = people
       .map((_, i) => `<th><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${i + 1}</th>`)
       .join("");
     const rows = ANGLES.map(([name, a, b, c]) => {
-      const cells = result.landmarks
-        .map((lm) => {
-          const d = angleAt(lm, a, b, c);
+      const cells = people
+        .map((p) => {
+          const d = angleAt(p.k, a, b, c);
           return `<td>${d == null ? "–" : Math.round(d) + "°"}</td>`;
         })
         .join("");
@@ -335,55 +405,123 @@ function renderAngles(result) {
     }).join("");
     el.innerHTML = `<table><tr><th>関節</th>${head}</tr>${rows}</table>`;
   }
-  const avg = perfSamples.reduce((s, x) => s + x, 0) / perfSamples.length;
-  $("perf").textContent = `推論 ${avg.toFixed(1)} ms/frame`;
+  if (engine() === "mediapipe" && perfSamples.length) {
+    const avg = perfSamples.reduce((s, x) => s + x, 0) / perfSamples.length;
+    $("perf").textContent = `推論 ${avg.toFixed(1)} ms/frame`;
+  } else {
+    $("perf").textContent = poseData ? `YOLO 解析済み（${poseData.frames.length} フレーム）` : "";
+  }
+}
+
+function updateTime() {
+  $("time").textContent = `${video.currentTime.toFixed(2)}s`;
+  if (video.duration) $("seek").value = Math.round((video.currentTime / video.duration) * 1000);
 }
 
 // ---------- 再生ループ ----------
-function loop() {
-  if (!video.paused && !video.ended) detectAndDraw();
+function loop(_now, meta) {
+  // mediaTime は表示中フレームの正確な時刻
+  if (!video.paused && !video.ended) update(meta?.mediaTime ?? video.currentTime);
   video.requestVideoFrameCallback(loop);
 }
+video.requestVideoFrameCallback(loop);
 
 video.addEventListener("loadeddata", () => {
-  trails = [];
-  // モデル準備前でもマネキン側の背景を先に描いておく
-  if (!landmarker) draw({ landmarks: [] });
-  detectAndDraw();
+  history.clear();
+  update();
 });
 video.addEventListener("seeked", () => {
-  if (video.paused) detectAndDraw();
+  history.clear();
+  if (video.paused) update();
 });
 video.addEventListener("timeupdate", updateTime);
 video.addEventListener("play", () => ($("play").textContent = "停止"));
 video.addEventListener("pause", () => ($("play").textContent = "再生"));
-window.addEventListener("resize", () => redraw());
-video.requestVideoFrameCallback(loop);
+window.addEventListener("resize", redraw);
+
+// ---------- YOLO 解析 ----------
+let pollTimer = null;
+function showAnalysis(job) {
+  $("analysis").hidden = engine() !== "yolo" || job.state === "done";
+  $("analysis-bar").value = job.progress;
+  const pct = Math.round(job.progress * 100);
+  $("analysis-text").textContent = {
+    queued: "YOLO 解析の順番待ち…",
+    running: `YOLO 解析中 ${pct}%${job.speed ? `（${job.speed} フレーム/秒）` : ""}`,
+    error: `解析エラー: ${job.error}`,
+    done: "解析完了",
+  }[job.state] ?? "";
+  analysisMessage = job.state === "error" ? "解析に失敗しました" : `解析中… ${pct}%`;
+}
+
+async function startYolo(name) {
+  clearTimeout(pollTimer);
+  poseData = null;
+  const api = `/api/analyze/${encodeURIComponent(name)}`;
+  let job = await (await fetch(api)).json();
+  if (job.state !== "done") job = await (await fetch(api, { method: "POST" })).json();
+  while (name === currentName && engine() === "yolo") {
+    showAnalysis(job);
+    redraw();
+    if (job.state === "error") return;
+    if (job.state === "done") {
+      const res = await fetch(`/api/pose/${encodeURIComponent(name)}`);
+      if (!res.ok) throw new Error("解析結果を取得できません");
+      const data = await res.json();
+      if (name !== currentName || engine() !== "yolo") return;
+      poseData = data;
+      history.clear();
+      update();
+      return;
+    }
+    await new Promise((r) => (pollTimer = setTimeout(r, 1500)));
+    job = await (await fetch(api)).json();
+  }
+}
+
+async function applyEngine() {
+  const yolo = engine() === "yolo";
+  $("model-row").hidden = yolo;
+  $("analysis").hidden = true;
+  history.clear();
+  perfSamples = [];
+  people = [];
+  if (yolo) {
+    if (currentName) await startYolo(currentName);
+  } else {
+    clearTimeout(pollTimer);
+    await ensureMediaPipe();
+    showLoaded();
+  }
+  update();
+}
+$("engine").addEventListener("change", () =>
+  applyEngine().catch((e) => setStatus(`エラー: ${e.message}`))
+);
+$("model").addEventListener("change", async () => {
+  mp?.landmarker.close();
+  mp = null;
+  if (engine() === "mediapipe") await ensureMediaPipe();
+});
 
 // ---------- 操作 ----------
 let fps = 30;
 function step(n) {
-  const FRAME = 1 / fps;
   video.pause();
-  video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + n * FRAME));
+  video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + n / fps));
 }
 document.querySelectorAll("[data-step]").forEach((b) =>
   b.addEventListener("click", () => step(Number(b.dataset.step)))
 );
 $("play").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
 $("rate").addEventListener("change", (e) => (video.playbackRate = Number(e.target.value)));
-$("model").addEventListener("change", createLandmarker);
-$("num-poses").addEventListener("change", createLandmarker);
-["show-skeleton", "show-angles", "show-trail"].forEach((id) =>
-  $(id).addEventListener("change", () => lastResult && draw(lastResult))
-);
+$("num-poses").addEventListener("change", () => update());
+["show-skeleton", "show-angles", "show-trail"].forEach((id) => $(id).addEventListener("change", redraw));
 $("seek").addEventListener("input", (e) => {
   if (video.duration) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
 });
 
 // ---------- レイアウトとクイズ ----------
-const redraw = () => lastResult ? draw(lastResult) : draw({ landmarks: [] });
-
 function applyLayout() {
   $("views").className = `layout-${$("layout").value}`;
   $("bg-row").hidden = $("bg-mode").value !== "solid";
@@ -403,7 +541,7 @@ function applyQuiz() {
   const on = $("quiz").checked;
   const hidden = on && !revealing;
   $("cover").hidden = !hidden;
-  // 隠している間は元動画の標準コントロール（タイトル等の手がかり）も使わせない
+  // 隠している間は元動画の標準コントロール（時間表示などの手がかり）も使わせない
   video.controls = !hidden;
   $("url").type = on ? "password" : "url";
   $("reveal").hidden = !on;
@@ -435,18 +573,35 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-function loadSrc(src, srcFps = 30) {
-  fps = srcFps || 30;
-  video.src = src;
+// ---------- 動画の読み込み ----------
+function loadVideo(data) {
+  currentName = data.name;
+  poseData = null;
+  people = [];
+  fps = data.fps || 30;
+  video.src = data.video_url;
   video.playbackRate = Number($("rate").value);
+  loadedLabel = data.title || data.name;
+  showLoaded();
+  if (engine() === "yolo") startYolo(currentName).catch((e) => setStatus(`エラー: ${e.message}`));
 }
 
-$("url-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
+async function withBusy(label, fn) {
   const btn = $("dl-btn");
   btn.disabled = true;
-  setStatus("YouTube から取得中…（数十秒かかることがあります）");
+  setStatus(label);
   try {
+    await fn();
+  } catch (err) {
+    setStatus(`エラー: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("url-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  withBusy("YouTube から取得中…（数十秒かかることがあります）", async () => {
     const res = await fetch("/api/download", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -454,24 +609,22 @@ $("url-form").addEventListener("submit", async (e) => {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || res.statusText);
-    loadSrc(data.video_url, data.fps);
-    loadedLabel = data.title;
-    showLoaded();
-  } catch (err) {
-    setStatus(`エラー: ${err.message}`);
-  } finally {
-    btn.disabled = false;
-  }
+    loadVideo(data);
+  });
 });
 
+// YOLO はサーバー上の動画を解析するため、ローカル動画もいったんアップロードする
 $("file").addEventListener("change", (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  loadSrc(URL.createObjectURL(f));
-  loadedLabel = f.name;
-  showLoaded();
+  withBusy("動画をアップロード中…", async () => {
+    const res = await fetch(`/api/upload?filename=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    loadVideo(data);
+  });
 });
 
 applyLayout();
 applyQuiz();
-createLandmarker().catch((err) => setStatus(`モデル読み込み失敗: ${err.message}`));
+applyEngine().catch((e) => setStatus(`エラー: ${e.message}`));

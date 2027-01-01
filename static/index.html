@@ -14,7 +14,7 @@
       <button type="submit" id="dl-btn">読み込み</button>
     </form>
     <label class="file-btn">ローカル動画<input id="file" type="file" accept="video/*" hidden></label>
-    <span id="status">モデル準備中…</span>
+    <span id="status">動画を読み込んでください</span>
   </header>
 
   <main>
@@ -70,7 +70,17 @@
       <button id="reveal" type="button" hidden>押している間だけ正解を表示</button>
 
       <h2>設定</h2>
-      <label>モデル
+      <label>解析エンジン
+        <select id="engine">
+          <option value="yolo" selected>YOLO（サーバーで事前解析）</option>
+          <option value="mediapipe">MediaPipe（ブラウザで即時）</option>
+        </select>
+      </label>
+      <div id="analysis" class="muted" hidden>
+        <progress id="analysis-bar" max="1" value="0"></progress>
+        <span id="analysis-text"></span>
+      </div>
+      <label id="model-row">MediaPipe モデル
         <select id="model">
           <option value="lite">lite（速い）</option>
           <option value="full" selected>full（標準）</option>

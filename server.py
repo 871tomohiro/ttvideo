@@ -1,16 +1,21 @@
 """卓球動画解析アプリのバックエンド.
 
 YouTube の動画を yt-dlp でローカルに取得し、ブラウザへ配信する。
-姿勢推定はブラウザ側 (MediaPipe Pose Landmarker) で行う。
+姿勢推定はサーバー側の YOLO で動画全体を先に解析する（pose.py）。
+ブラウザ側の MediaPipe による即時推定も選べる。
 """
+import hashlib
 import re
 from pathlib import Path
 from urllib.parse import urlparse
 
 import yt_dlp
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from pose import PoseAnalyzer, pose_path
 
 BASE = Path(__file__).parent
 VIDEO_DIR = BASE / "videos"
@@ -19,6 +24,8 @@ VIDEO_DIR.mkdir(exist_ok=True)
 ALLOWED_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"}
 
 app = FastAPI(title="TT Video Analyzer")
+analyzer = PoseAnalyzer(VIDEO_DIR)
+VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v"}
 
 
 @app.middleware("http")
@@ -42,7 +49,7 @@ def _check_url(url: str) -> None:
 
 def _find_cached(video_id: str) -> Path | None:
     for p in VIDEO_DIR.glob(f"{video_id}.*"):
-        if p.suffix in {".mp4", ".webm", ".mkv"}:
+        if p.suffix in VIDEO_EXTS:
             return p
     return None
 
@@ -79,8 +86,63 @@ def download(req: DownloadRequest):
         "title": info.get("title"),
         "duration": info.get("duration"),
         "fps": info.get("fps"),
+        "name": path.name,
         "video_url": f"/videos/{path.name}",
     }
+
+
+def _video_file(name: str) -> Path:
+    if not re.fullmatch(r"[\w-]+\.\w+", name):
+        raise HTTPException(400, "不正なファイル名")
+    path = VIDEO_DIR / name
+    if path.suffix not in VIDEO_EXTS or not path.is_file():
+        raise HTTPException(404, "動画が見つかりません")
+    return path
+
+
+@app.post("/api/upload")
+async def upload(request: Request, filename: str = "video.mp4"):
+    """ローカル動画を受け取って保存する（YOLO 解析はサーバー上のファイルが必要なため）。"""
+    ext = Path(filename).suffix.lower()
+    if ext not in VIDEO_EXTS:
+        raise HTTPException(400, "対応していない動画形式です")
+    tmp = VIDEO_DIR / f".upload-{id(request)}.tmp"
+    h = hashlib.sha256()
+    with tmp.open("wb") as f:
+        async for chunk in request.stream():
+            h.update(chunk)
+            f.write(chunk)
+    path = VIDEO_DIR / f"up-{h.hexdigest()[:16]}{ext}"
+    if path.exists():
+        tmp.unlink()
+    else:
+        tmp.replace(path)
+    return {"name": path.name, "title": filename, "video_url": f"/videos/{path.name}"}
+
+
+def _job_json(job):
+    return {"state": job.state, "progress": job.progress, "error": job.error, "speed": round(job.fps_proc, 1)}
+
+
+@app.post("/api/analyze/{name}")
+def analyze(name: str):
+    _video_file(name)
+    return _job_json(analyzer.submit(name))
+
+
+@app.get("/api/analyze/{name}")
+def analyze_status(name: str):
+    _video_file(name)
+    return _job_json(analyzer.status(name))
+
+
+@app.get("/api/pose/{name}")
+def pose(name: str):
+    path = pose_path(_video_file(name))
+    if not path.exists():
+        raise HTTPException(404, "まだ解析されていません")
+    # 事前に gzip 済みのファイルをそのまま返し、ブラウザに展開させる
+    return FileResponse(path, media_type="application/json", headers={"Content-Encoding": "gzip"})
 
 
 @app.get("/api/videos")
